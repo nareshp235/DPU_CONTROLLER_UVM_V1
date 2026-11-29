@@ -1,0 +1,153 @@
+This V1 RTL is a small APB-programmed DPU controller. Its job is simple: software/testbench programs source, destination, and length registers over APB; the DPU copies
+  words inside an SRAM; then it raises status and IRQ.
+
+  RTL Filelist
+  The compile filelist is /arm/projectscratch/ssg/pj01648_kits/patnar01/implement/DPU_CONTROLLER_UVM_V1/rtl/dut.vc:1:
+
+  +incdir+common
+
+  rtl/apb_slave_reg.sv
+  rtl/dpu_controller.sv
+  rtl/sram_model.sv
+  rtl/dpu_top.sv
+
+  So the design has four RTL modules:
+
+  - /arm/projectscratch/ssg/pj01648_kits/patnar01/implement/DPU_CONTROLLER_UVM_V1/rtl/dpu_top.sv:1: top-level integration
+  - /arm/projectscratch/ssg/pj01648_kits/patnar01/implement/DPU_CONTROLLER_UVM_V1/rtl/apb_slave_reg.sv:1: APB register block
+  - /arm/projectscratch/ssg/pj01648_kits/patnar01/implement/DPU_CONTROLLER_UVM_V1/rtl/dpu_controller.sv:1: transfer FSM
+  - /arm/projectscratch/ssg/pj01648_kits/patnar01/implement/DPU_CONTROLLER_UVM_V1/rtl/sram_model.sv:1: simple memory model
+
+  Top-Level Architecture
+  /arm/projectscratch/ssg/pj01648_kits/patnar01/implement/DPU_CONTROLLER_UVM_V1/rtl/dpu_top.sv:1 connects three blocks:
+
+  APB bus
+    |
+    v
+  apb_slave_reg
+    | start/src/dst/length/irq_clear
+    v
+  dpu_controller <----> sram_model
+    |
+    v
+  busy/done/error/irq back to apb_slave_reg
+
+  Externally, the DUT exposes:
+
+  - APB slave inputs: psel, penable, pwrite, paddr, pwdata
+  - APB outputs: prdata, pready, pslverr
+  - interrupt output: irq
+
+  Register Map
+  The map is defined in /arm/projectscratch/ssg/pj01648_kits/patnar01/implement/DPU_CONTROLLER_UVM_V1/common/dpu_defines.svh:1:
+
+  0x0000 CTRL
+  0x0004 STATUS
+  0x0008 SRC_ADDR
+  0x000C DST_ADDR
+  0x0010 LENGTH
+  0x0014 IRQ_STATUS
+  0x0018 IRQ_CLEAR
+
+  Common parameters:
+
+  ADDR_WIDTH = 8
+  DATA_WIDTH = 32
+  SRAM_DEPTH = 256
+
+  So the SRAM is effectively 256 x 32-bit, addressed by 8-bit word addresses.
+
+  APB Register Block
+  /arm/projectscratch/ssg/pj01648_kits/patnar01/implement/DPU_CONTROLLER_UVM_V1/rtl/apb_slave_reg.sv:1 is a simplified APB3 slave.
+
+  Important behavior:
+
+  - pready is always 1
+  - pslverr is always 0
+  - no wait states
+  - writes happen during APB ACCESS phase:
+
+  psel && penable && pwrite && pready
+
+  Writable registers:
+
+  - CTRL[0] generates start
+  - SRC_ADDR[7:0] programs source address
+  - DST_ADDR[7:0] programs destination address
+  - LENGTH[15:0] programs transfer length
+  - IRQ_CLEAR[0] generates irq_clear
+
+  start and irq_clear are pulse-type controls. They default low every clock and go high for one cycle when written.
+
+  Readable status:
+
+  - STATUS[0] = busy
+  - STATUS[1] = done
+  - STATUS[2] = error
+  - IRQ_STATUS[0] = irq
+
+  DPU Controller
+  /arm/projectscratch/ssg/pj01648_kits/patnar01/implement/DPU_CONTROLLER_UVM_V1/rtl/dpu_controller.sv:1 is the actual copy engine.
+
+  FSM states are defined in /arm/projectscratch/ssg/pj01648_kits/patnar01/implement/DPU_CONTROLLER_UVM_V1/common/dpu_types.svh:1:
+
+  IDLE_STATE
+  READ_STATE
+  WRITE_STATE
+  DONE_STATE
+  ERROR_STATE
+
+  Normal flow:
+
+  IDLE -> READ -> WRITE -> READ -> WRITE ... -> DONE
+
+  Invalid config flow:
+
+  IDLE -> ERROR
+
+  A transfer is invalid if:
+
+  - length == 0
+  - src_addr + length > 256
+  - dst_addr + length > 256
+
+  On start, the controller captures:
+
+  src_ptr = src_addr
+  dst_ptr = dst_addr
+  transfer_count = 0
+
+  Then each word is copied in two cycles:
+
+  1. READ_STATE: capture sram_rdata into data_buffer
+  2. WRITE_STATE: write data_buffer to dst_ptr, then increment source/destination pointers
+
+  When the last word is written, it goes to DONE_STATE, sets done=1, irq=1, and waits for irq_clear.
+
+  SRAM Model
+  /arm/projectscratch/ssg/pj01648_kits/patnar01/implement/DPU_CONTROLLER_UVM_V1/rtl/sram_model.sv:1 is a simple simulation memory:
+
+  logic [31:0] mem [0:255];
+
+  Behavior:
+
+  - write is synchronous on posedge clk
+  - read is combinational
+  - reset does not clear memory
+
+  That means tests usually initialize memory using UVM HDL deposit/backdoor access before starting the DPU.
+
+  Overall Programming Sequence
+  A typical test does this:
+
+  1. Write SRC_ADDR
+  2. Write DST_ADDR
+  3. Write LENGTH
+  4. Write CTRL[0] = 1 to start
+  5. Wait for irq
+  6. Read STATUS / IRQ_STATUS
+  7. Check SRAM destination contents
+  8. Write IRQ_CLEAR[0] = 1
+
+  So V1 is a single-block DPU copy controller: one APB register bank, one FSM, one SRAM. V2 extends this idea with a separate Data Controller/Data Processor split, and V3
+  extends further with calculator-style behavior.
