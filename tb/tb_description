@@ -1,0 +1,200 @@
+The V1 testbench is a UVM environment that drives the APB interface of dpu_top, observes APB/IRQ behavior, and checks SRAM copy results through a scoreboard.
+
+  Compile Structure
+  The TB filelist is /arm/projectscratch/ssg/pj01648_kits/patnar01/implement/DPU_CONTROLLER_UVM_V1/tb/tb.vc:1:
+
+  +incdir+common
+  +incdir+tb
+  +incdir+tb/sequences
+  +incdir+tb/tests
+
+  tb/apb_if.sv
+  tb/dpu_tb_pkg.sv
+  tb/tb_top.sv
+
+  /arm/projectscratch/ssg/pj01648_kits/patnar01/implement/DPU_CONTROLLER_UVM_V1/tb/dpu_tb_pkg.sv:1 includes all UVM classes: APB agent, monitors, scoreboard, coverage, env,
+  sequences, and tests.
+
+  Top-Level TB
+  /arm/projectscratch/ssg/pj01648_kits/patnar01/implement/DPU_CONTROLLER_UVM_V1/tb/tb_top.sv:1 does the non-UVM physical setup:
+
+  tb_top
+    |
+    +-- apb_if apb_vif(pclk)
+    |
+    +-- dpu_top dut
+
+  It also:
+
+  - generates pclk with #5, so 10 time-unit period
+  - asserts reset for 5 clock cycles
+  - puts apb_vif into uvm_config_db
+  - calls run_test()
+  - optionally enables FSDB dumping with +WAVES
+
+  The virtual interface is made globally visible with:
+
+  uvm_config_db#(virtual apb_if)::set(null, "*", "vif", apb_vif);
+
+  So every UVM component can fetch the same APB interface.
+
+  APB Interface
+  /arm/projectscratch/ssg/pj01648_kits/patnar01/implement/DPU_CONTROLLER_UVM_V1/tb/apb_if.sv:1 bundles:
+
+  - reset: preset_n
+  - APB signals: psel, penable, pwrite, paddr, pwdata, prdata, pready, pslverr
+  - interrupt: irq
+
+  It has two clocking blocks:
+
+  - drv_cb: used by the driver to drive APB pins
+  - mon_cb: used by monitors to sample APB pins
+
+  UVM Hierarchy
+  /arm/projectscratch/ssg/pj01648_kits/patnar01/implement/DPU_CONTROLLER_UVM_V1/tb/dpu_env.sv:1 builds:
+
+  dpu_env
+    |
+    +-- apb_agent apb
+    |     +-- apb_sequencer sqr
+    |     +-- apb_driver    drv
+    |     +-- apb_monitor   mon
+    |
+    +-- irq_monitor irq_mon
+    +-- dpu_scoreboard sb
+    +-- dpu_coverage cov
+
+  Connections:
+
+  apb.mon.ap      -> scoreboard.apb_imp
+  apb.mon.ap      -> coverage.analysis_export
+  irq_mon.irq_ap  -> scoreboard.irq_imp
+
+  APB Agent
+  The APB transaction type is /arm/projectscratch/ssg/pj01648_kits/patnar01/implement/DPU_CONTROLLER_UVM_V1/tb/apb_txn.sv:1. It contains:
+
+  write
+  addr
+  data
+  rdata
+  slverr
+
+  The /arm/projectscratch/ssg/pj01648_kits/patnar01/implement/DPU_CONTROLLER_UVM_V1/tb/apb_driver.sv:1 converts sequence items into APB transfers:
+
+  SETUP:  PSEL=1, PENABLE=0
+  ACCESS: PSEL=1, PENABLE=1
+  wait for PREADY
+  capture PSLVERR / PRDATA
+  return bus idle
+
+  The /arm/projectscratch/ssg/pj01648_kits/patnar01/implement/DPU_CONTROLLER_UVM_V1/tb/apb_monitor.sv:1 passively samples completed transfers when:
+
+  psel && penable && pready
+
+  Then it reconstructs an apb_txn and broadcasts it.
+
+  Sequences
+  The reusable sequences are:
+
+  - /arm/projectscratch/ssg/pj01648_kits/patnar01/implement/DPU_CONTROLLER_UVM_V1/tb/sequences/apb_write_seq.sv:1: one APB write
+  - /arm/projectscratch/ssg/pj01648_kits/patnar01/implement/DPU_CONTROLLER_UVM_V1/tb/sequences/apb_read_seq.sv:1: one APB read
+  - /arm/projectscratch/ssg/pj01648_kits/patnar01/implement/DPU_CONTROLLER_UVM_V1/tb/sequences/dpu_transfer_seq.sv:1: programs a full DPU transfer
+
+  dpu_transfer_seq performs:
+
+  write SRC_ADDR
+  write DST_ADDR
+  write LENGTH
+  write CTRL.START
+
+  So tests usually set src_addr, dst_addr, length, then start this sequence on env.apb.sqr.
+
+  Base Test
+  /arm/projectscratch/ssg/pj01648_kits/patnar01/implement/DPU_CONTROLLER_UVM_V1/tb/tests/dpu_base_test.sv:1 creates the environment and gets the virtual interface. It also
+  provides:
+
+  wait_for_reset_release()
+
+  That waits for preset_n == 1, then waits two clean clocks before stimulus. The APB driver itself does not wait for reset, so tests are responsible for this
+  synchronization.
+
+  Scoreboard
+  /arm/projectscratch/ssg/pj01648_kits/patnar01/implement/DPU_CONTROLLER_UVM_V1/tb/dpu_scoreboard.sv:1 is the main checker.
+
+  It observes APB writes and tracks:
+
+  src_addr
+  dst_addr
+  length
+  transfer_active
+  expected_error
+
+  On CTRL.START, it:
+
+  1. snapshots the full DUT SRAM using uvm_hdl_read
+  2. checks whether config should be invalid
+  3. builds expected destination memory for valid transfers
+
+  Backdoor path used:
+
+  tb_top.dut.u_sram_model.mem[index]
+
+  On IRQ assertion, it:
+
+  - reports expected invalid config if the transfer was invalid
+  - otherwise compares destination SRAM against its reference model
+
+  It also resets its internal expected state on negedge preset_n.
+
+  IRQ Monitor
+  /arm/projectscratch/ssg/pj01648_kits/patnar01/implement/DPU_CONTROLLER_UVM_V1/tb/irq_monitor.sv:1 waits for:
+
+  @(posedge vif.irq)
+
+  Then publishes an IRQ event to the scoreboard.
+
+  Coverage
+  /arm/projectscratch/ssg/pj01648_kits/patnar01/implement/DPU_CONTROLLER_UVM_V1/tb/dpu_coverage.sv:1 samples only when CTRL.START is written. It covers:
+
+  - source address ranges
+  - destination address ranges
+  - length ranges
+  - valid vs invalid configuration
+  - source/destination cross
+  - length/validity cross
+
+  Test Set
+  The included tests cover:
+
+  - apb_write_test: simple APB write path
+  - apb_readback_test: register write/readback
+  - dpu_basic_transfer_test: normal multi-word copy
+  - dpu_single_word_test: minimum valid transfer
+  - dpu_boundary_valid_test: boundary valid transfer
+  - dpu_zero_length_test: invalid length
+  - dpu_src_oob_test: source out-of-bounds
+  - dpu_dst_oob_test: destination out-of-bounds
+  - dpu_irq_clear_test: IRQ remains until clear
+  - dpu_status_test: status/IRQ status behavior
+  - dpu_back_to_back_transfer_test: consecutive transfers
+  - dpu_start_while_busy_test: duplicate START handling
+  - dpu_reset_during_transfer_test: reset during active transfer
+  - dpu_overlap_test: overlapping source/destination transfer
+  - dpu_random_transfer_test: constrained-random valid transfers
+
+  There is also dpu_reset_during_transfer_test_fail.sv in the directory, but it is not included in dpu_tb_pkg.sv, so it is not part of normal compile unless manually added.
+
+  Typical Test Flow
+  A real transfer test does this:
+
+  1. raise objection
+  2. wait for reset release
+  3. initialize DUT SRAM using uvm_hdl_deposit
+  4. start dpu_transfer_seq on APB sequencer
+  5. wait for vif.irq
+  6. scoreboard checks destination SRAM automatically
+  7. write IRQ_CLEAR
+  8. drop objection
+
+  So the TB is structured well for this V1 DUT: APB stimulus is reusable, checking is centralized in the scoreboard, and individual tests mainly choose transfer scenarios
+  and memory initialization.
