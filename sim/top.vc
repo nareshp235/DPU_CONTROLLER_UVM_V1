@@ -1,0 +1,2 @@
+-f rtl/dut.vc
+-f tb/tb.vc
