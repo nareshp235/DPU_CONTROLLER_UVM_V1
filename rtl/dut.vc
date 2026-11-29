@@ -1,0 +1,6 @@
++incdir+common
+
+rtl/apb_slave_reg.sv
+rtl/dpu_controller.sv
+rtl/sram_model.sv
+rtl/dpu_top.sv
