@@ -1,0 +1,8 @@
++incdir+common
++incdir+tb
++incdir+tb/sequences
++incdir+tb/tests
+
+tb/apb_if.sv
+tb/dpu_tb_pkg.sv
+tb/tb_top.sv
