@@ -1,0 +1,225 @@
+
+The Mini DPU Controller is a small SystemVerilog learning project that models an APB-controlled DMA-like data mover.
+
+Software or a testbench programs the source address, destination address, and transfer length through APB registers, then asserts a start bit.
+
+The base top is mini_dpu_controller/rtl/dpu_top.sv . It connects:
+
+  - apb_slave_if: APB register block.
+  - dpu_controller: FSM that performs SRAM copy.
+  - sram_model: simple 256 x 32-bit memory.
+  - irq: interrupt output.
+
+Register map in mini_dpu_controller/common/dpu_defines.svh
+  0x0000 CTRL
+  0x0004 STATUS
+  0x0008 SRC_ADDR
+  0x000C DST_ADDR
+  0x0010 LENGTH
+  0x0014 IRQ_STATUS
+  0x0018 IRQ_CLEAR
+
+  The base DPU FSM is:
+
+  IDLE -> READ -> WRITE -> DONE
+               -> ERROR for bad config
+
+The dpu_controller FSM validates the configuration and, if valid, copies 32-bit words from one region of an internal 256 x 32-bit SRAM to another using the IDLE → READ → WRITE → DONE flow; invalid configurations such as zero length or out-of-range accesses go to ERROR.
+
+The APB register block exposes control, status, interrupt, and configuration registers, while the controller reports busy, done, error, and raises an irq when the transfer completes or fails, with software clearing the interrupt through the IRQ_CLEAR register.
+
+Block	                    Description
+---------------   ----------------------
+dpu_top	     -->  Top-level integration block that connects the APB register interface, DPU controller, SRAM, and external irq.
+
+apb_slave_if --> software programming interface. Decodes APB reads/writes, stores SRC_ADDR, DST_ADDR, and LENGTH, generates start/irq_clear, and exposes busy/done/error/irq through status registers.
+
+dpu_controller --> Brain of the DPU. Contains the IDLE → READ → WRITE → DONE/ERROR FSM, validates configuration, controls SRAM accesses, tracks source/destination pointers and transfer count, and generates status/interrupts.
+
+sram_model   --> Data storage. A 256 × 32-bit memory containing the source and destination data; the controller reads words from the source region and writes them into the destination region.
+
+dpu_defines.svh --> Holds common constants such as register addresses, SRAM depth, address width, and data width.
+
+dpu_types.svh	--> Holds common SystemVerilog types, primarily the DPU FSM state enumeration.
+
+tb_top	        --> Current directed testbench that generates clock/reset, performs APB transactions, initializes SRAM, starts a transfer, waits for IRQ, checks copied data, and clears the interrupt.
+
+                         APB
+                          │
+                          ▼
+                  +---------------+
+                  | apb_slave_if  |
+                  | Register Block|
+                  +-------+-------+
+                          │
+            start/src/dst/length
+                          │
+                          ▼
+                  +---------------+
+                  |dpu_controller |
+                  |      FSM      |
+                  +-------+-------+
+                          │
+                    read / write
+                          │
+                          ▼
+                  +---------------+
+                  |  sram_model   |
+                  |   256 x 32    |
+                  +---------------+
+
+                  Controller
+                      │
+              busy/done/error
+                      │
+                      ▼
+                 APB Status
+
+                      +
+                     IRQ
+                      │
+                      ▼
+                  Software/TB
+
+The easiest mental model is:
+
+APB block = configuration/control,
+Controller = processing/control logic,
+SRAM = data storage,
+DPU top = connectivity/integration.
+
+It is a UVM verification project for an APB-controlled mini DPU controller. The DPU
+  is basically a small DMA-like SRAM copy engine: APB programs SRC_ADDR, DST_ADDR, and LENGTH, then CTRL.START begins a transfer. The controller copies 32-bit words inside a
+  256 x 32 SRAM and raises irq on completion or error.
+
+  Project Structure
+
+  - DPU_CONTROLLER_UVM/common/dpu_defines.svh: widths, SRAM depth, register addresses.
+  - DPU_CONTROLLER_UVM/common/dpu_types.svh: FSM enum.
+  - DPU_CONTROLLER_UVM/rtl/dpu_top.sv: DUT RTL.
+  - DPU_CONTROLLER_UVM/tb/dpu_tb_pkg.sv: UVM testbench.
+  - DPU_CONTROLLER_UVM/tb/tests/dpu_basic_transfer_test.sv: UVM tests.
+  - DPU_CONTROLLER_UVM/sim/README.md: VCS run scripts.
+  - logs/, coverage/, waves/: generated results.
+
+  DUT Architecture
+  Top module is DPU_CONTROLLER_UVM/rtl/dpu_top.sv. It connects three blocks:
+
+  APB bus
+    |
+    v
+  apb_slave_if  -> start/src/dst/length/irq_clear
+    |
+    v
+  dpu_controller
+    |
+    v
+  sram_model
+
+  The APB register map is:
+
+  0x0000 CTRL
+  0x0004 STATUS
+  0x0008 SRC_ADDR
+  0x000C DST_ADDR
+  0x0010 LENGTH
+  0x0014 IRQ_STATUS
+  0x0018 IRQ_CLEAR
+
+  DPU_CONTROLLER_UVM/rtl/apb_slave_if.sv is a simple APB3-style register block. pready is always 1, pslverr is always
+  0, and writes to CTRL / IRQ_CLEAR generate one-cycle pulses.
+
+  DPU_CONTROLLER_UVM/rtl/dpu_controller.sv is the main FSM:
+
+  IDLE -> READ -> WRITE -> READ ... -> DONE
+  IDLE -> ERROR for invalid config
+
+  Invalid config means:
+
+  - length == 0
+  - src_addr + length > 256
+  - dst_addr + length > 256
+
+  On valid transfer, it copies from source SRAM addresses to destination SRAM addresses. On done or error, it asserts irq. IRQ_CLEAR returns it to idle.
+
+  UVM Testbench
+  The UVM package is DPU_CONTROLLER_UVM/tb/dpu_tb_pkg.sv. It includes all components, sequences, and tests.
+
+  Top-level TB is DPU_CONTROLLER_UVM/tb/tb_top.sv. It:
+
+  - creates clock/reset,
+  - instantiates apb_if,
+  - connects apb_if to the DUT,
+  - puts the virtual interface into uvm_config_db,
+  - calls run_test(),
+  - optionally enables FSDB dumping with +WAVES.
+
+  UVM components:
+
+  - DPU_CONTROLLER_UVM/tb/apb_txn.sv: sequence item with write, addr, data, rdata, slverr.
+  - DPU_CONTROLLER_UVM/tb/apb_driver.sv: drives APB setup/access transfers.
+  - DPU_CONTROLLER_UVM/tb/apb_monitor.sv: observes completed APB transfers.
+  - DPU_CONTROLLER_UVM/tb/irq_monitor.sv: detects irq assertion.
+  - DPU_CONTROLLER_UVM/tb/dpu_scoreboard.sv: reference model and checker.
+  - DPU_CONTROLLER_UVM/tb/dpu_coverage.sv: functional coverage.
+  - DPU_CONTROLLER_UVM/tb/dpu_env.sv: instantiates/connects everything.
+
+  The scoreboard is the strongest part of this environment. It watches APB programming, snapshots DUT SRAM through uvm_hdl_read, builds expected memory contents, handles
+  overlapping source/destination regions, ignores duplicate start while a transfer is active, and compares destination SRAM when IRQ asserts.
+
+  Tests
+  Regression includes 15 tests. The main scenarios are:
+
+  apb_write_test
+  apb_readback_test
+  dpu_basic_transfer_test
+  dpu_single_word_test
+  dpu_boundary_valid_test
+  dpu_zero_length_test
+  dpu_src_oob_test
+  dpu_dst_oob_test
+  dpu_irq_clear_test
+  dpu_status_test
+  dpu_back_to_back_transfer_test
+  dpu_start_while_busy_test
+  dpu_reset_during_transfer_test
+  dpu_overlap_test
+  dpu_random_transfer_test
+
+  The saved regression result in DPU_CONTROLLER_UVM/logs/regression.log is clean:
+
+  TOTAL = 15
+  PASS  = 15
+  FAIL  = 0
+
+  I also checked individual logs: every test reports UVM_ERROR : 0 and UVM_FATAL : 0.
+
+  Coverage
+  The generated regression coverage dashboard reports:
+
+  Total score : 66.03%
+  Line        : 26.20%
+  Cond        : 83.33%
+  Toggle      : 65.05%
+  FSM         : 88.89%
+  Branch      : 48.54%
+  Group       : 84.17%
+
+  So functionally the regression passes, but code coverage still has gaps, especially line and branch coverage.
+
+  How To Run
+  Single test:
+
+  ./sim/compile_sim_vcs.sh dpu_basic_transfer_test
+
+  Single test with waves:
+
+  ./sim/compile_sim_vcs.sh dpu_basic_transfer_test +WAVES
+
+  Full regression:
+
+  ./sim/regression_vcs.sh
+
+  Overall: this is a solid UVM verification project for a small APB-controlled SRAM copy engine. The RTL is simple, the UVM environment is structured properly, the
+  scoreboard is meaningful, and the regression currently passes. The main next improvement area is coverage closure, especially low line and branch coverage.
+
